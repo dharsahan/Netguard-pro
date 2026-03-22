@@ -1,0 +1,14 @@
+scapy
+fastapi
+uvicorn[standard]
+websockets
+scikit-learn
+numpy
+joblib
+tldextract
+requests
+aiohttp
+pydantic
+python-dotenv
+schedule
+rich

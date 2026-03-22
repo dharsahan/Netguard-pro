@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NetGuard Pro Dashboard</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Add React Is dependency required by Recharts -->
+    <script src="https://unpkg.com/react-is/umd/react-is.production.min.js"></script>
+    <script src="https://unpkg.com/prop-types/prop-types.min.js"></script>
+    <!-- Use a specific older stable version of Recharts -->
+    <script src="https://unpkg.com/recharts@2.1.12/umd/Recharts.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        body { font-family: monospace; background-color: #0a0a0f; color: #e2e8f0; margin: 0; padding: 20px; }
+        .dashboard { max-width: 1200px; margin: 0 auto; }
+        .header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 20px; border-bottom: 1px solid #1e1e2e; }
+        .live-indicator { color: #10b981; }
+        .live-indicator.offline { color: #ef4444; }
+        .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-top: 20px; }
+        .card { background-color: #13131a; padding: 20px; border: 1px solid #1e1e2e; border-radius: 8px; }
+        .card h3 { margin: 0 0 10px 0; color: #a1a1aa; font-size: 14px; }
+        .card .value { font-size: 24px; font-weight: bold; }
+        .table-container { margin-top: 20px; background-color: #13131a; border: 1px solid #1e1e2e; border-radius: 8px; overflow: hidden; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #1e1e2e; }
+        th { background-color: #1a1a24; color: #a1a1aa; font-weight: normal; }
+        .row-red { background-color: rgba(239, 68, 68, 0.1); }
+        .row-orange { background-color: rgba(245, 158, 11, 0.1); }
+        .row-yellow { background-color: rgba(234, 179, 8, 0.1); }
+        .row-purple { background-color: rgba(124, 58, 237, 0.1); }
+        .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+        .chart-container { background-color: #13131a; padding: 20px; border: 1px solid #1e1e2e; border-radius: 8px; }
+        button { background-color: #1e1e2e; color: #e2e8f0; border: 1px solid #3f3f46; padding: 6px 12px; border-radius: 4px; cursor: pointer; }
+        button:hover { background-color: #27273a; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line } = window.Recharts;
+
+        function Dashboard() {
+            const [stats, setStats] = useState({ total: 0, blocked: 0, by_threat: {} });
+            const [events, setEvents] = useState([]);
+            const [blockedIps, setBlockedIps] = useState([]);
+            const [connected, setConnected] = useState(false);
+            const [status, setStatus] = useState({ ml_trained: false });
+            const ws = useRef(null);
+
+            const fetchStats = async () => {
+                try {
+                    const [statsRes, blockedRes, statusRes] = await Promise.all([
+                        fetch('/api/stats').then(r => r.json()),
+                        fetch('/api/blocked').then(r => r.json()),
+                        fetch('/api/status').then(r => r.json())
+                    ]);
+                    setStats(statsRes);
+                    setBlockedIps(blockedRes);
+                    setStatus(statusRes);
+                } catch (e) {
+                    console.error("Failed to fetch data", e);
+                }
+            };
+
+            const unblock = async (ip) => {
+                await fetch(`/api/unblock/${ip}`, { method: 'POST' });
+                fetchStats();
+            };
+
+            useEffect(() => {
+                fetchStats();
+                const interval = setInterval(fetchStats, 10000);
+
+                const connectWs = () => {
+                    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                    ws.current = new WebSocket(`${protocol}//${window.location.host}/ws`);
+                    
+                    ws.current.onopen = () => setConnected(true);
+                    ws.current.onclose = () => {
+                        setConnected(false);
+                        setTimeout(connectWs, 3000);
+                    };
+                    
+                    ws.current.onmessage = (e) => {
+                        const event = JSON.parse(e.data);
+                        setEvents(prev => [event, ...prev].slice(0, 50));
+                        setStatus(s => ({ ...s, ml_trained: event.ml_trained }));
+                    };
+                };
+                
+                connectWs();
+                return () => { clearInterval(interval); if (ws.current) ws.current.close(); };
+            }, []);
+
+            const getRowClass = (threat, action) => {
+                if (action.includes("BLOCK_PERM") || threat === "DDOS_ATTEMPT") return "row-red";
+                if (action.includes("BLOCK_TEMP") || threat === "PORT_SCAN") return "row-orange";
+                if (threat === "PHISHING" || threat === "TOR_EXIT") return "row-yellow";
+                if (threat === "ANOMALY" || threat === "VPN_PROXY") return "row-purple";
+                return "";
+            };
+
+            const chartData = Object.entries(stats.by_threat || {}).map(([name, value]) => ({ name, value }));
+
+            return (
+                <div className="dashboard">
+                    <div className="header">
+                        <h1>NetGuard Pro <span className={`live-indicator ${connected ? '' : 'offline'}`}>[{connected ? '● LIVE' : '○ OFFLINE'}]</span></h1>
+                        <div>Mode: Monitor</div>
+                    </div>
+
+                    <div className="cards">
+                        <div className="card">
+                            <h3>Total Packets</h3>
+                            <div className="value">{stats.total}</div>
+                        </div>
+                        <div className="card">
+                            <h3>Blocked IPs</h3>
+                            <div className="value">{stats.blocked}</div>
+                        </div>
+                        <div className="card">
+                            <h3>Threats Detected</h3>
+                            <div className="value">{Object.values(stats.by_threat || {}).reduce((a, b) => a + b, 0)}</div>
+                        </div>
+                        <div className="card">
+                            <h3>ML Status</h3>
+                            <div className="value" style={{ color: status.ml_trained ? '#10b981' : '#f59e0b' }}>
+                                {status.ml_trained ? "Active" : "Training"}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="table-container" style={{ height: '300px', overflowY: 'auto' }}>
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Time</th>
+                                    <th>Src IP</th>
+                                    <th>Threat</th>
+                                    <th>Score</th>
+                                    <th>Action</th>
+                                    <th>OS</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {events.map((e, i) => (
+                                    <tr key={i} className={getRowClass(e.threat, e.action)}>
+                                        <td>{new Date(e.timestamp * 1000).toLocaleTimeString()}</td>
+                                        <td>{e.src_ip}</td>
+                                        <td>{e.threat}</td>
+                                        <td>{e.score}</td>
+                                        <td>{e.action}</td>
+                                        <td>{e.os_guess}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div className="charts">
+                        <div className="chart-container" style={{ height: '300px' }}>
+                            <h3 style={{ margin: '0 0 20px 0', color: '#a1a1aa', fontSize: '14px' }}>Threat Types</h3>
+                            <ResponsiveContainer width="100%" height="100%">
+                                <BarChart data={chartData}>
+                                    <XAxis dataKey="name" stroke="#a1a1aa" fontSize={12} />
+                                    <Tooltip contentStyle={{ backgroundColor: '#13131a', border: '1px solid #1e1e2e' }} />
+                                    <Bar dataKey="value" fill="#7c3aed" />
+                                </BarChart>
+                            </ResponsiveContainer>
+                        </div>
+                    </div>
+
+                    <div className="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>IP</th>
+                                    <th>Blocked At</th>
+                                    <th>Reason</th>
+                                    <th>Permanent</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {blockedIps.map((b, i) => (
+                                    <tr key={i}>
+                                        <td>{b.ip}</td>
+                                        <td>{new Date(b.blocked_at).toLocaleString()}</td>
+                                        <td>{b.reason}</td>
+                                        <td>{b.permanent ? 'Yes' : 'No'}</td>
+                                        <td><button onClick={() => unblock(b.ip)}>Unblock</button></td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<Dashboard />);
+    </script>
+</body>
+</html>
